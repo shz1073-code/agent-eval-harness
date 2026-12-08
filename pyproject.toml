@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-eval-harness"
+version = "0.2.0"
+description = "Zero-dependency eval harness, paired Bootstrap/McNemar comparison, CN/EN source leakage CI linter, and bilingual BM25/RRF ablation"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [{ name = "SHZ", email = "shz20221041073@gmail.com" }]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+
+[project.scripts]
+aeh = "agent_eval_harness.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["agent_eval_harness*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
