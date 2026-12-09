@@ -1,73 +1,104 @@
 # agent-eval-harness
 
-[![CI](https://github.com/shz1073-code/agent-eval-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/shz1073-code/agent-eval-harness/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](pyproject.toml)
-[![Dependencies](https://img.shields.io/badge/Runtime_Deps-Zero-brightgreen.svg)](pyproject.toml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20(stdlib%20only)-brightgreen.svg)](pyproject.toml)
+[![CI](https://github.com/shz1073-code/agent-eval-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/shz1073-code/agent-eval-harness/actions)
 
-**Stop shipping LLM agents evaluated on leaked prompts and single-run accuracy numbers.**
+**Zero-dependency Python library & CLI (`aeh`) for trustworthy LLM/Agent evaluation: paired statistics, CN/EN test-leakage CI lint, SQLite run ledgers, declarative release gates, and contamination-safe badcase flywheels.**
 
-`agent-eval-harness` is a **zero-dependency, pure-Python library & CI toolkit** extracted from [`interventional-x`](https://github.com/shz1073-code/interventional-x) for rigorous, leak-free agent and RAG evaluation:
+<p align="center">
+  <img src="assets/eval_harness_overview.png" alt="agent-eval-harness Workflow and Bilingual RAG Benchmark" width="100%">
+</p>
 
-1. **Immutable Provenance-Bound Runs**: Every run hashes `suite_sha256` & `profile_sha256`, streams append-only `results.jsonl`, and refuses silent overwrites.
-2. **Paired Statistical Comparisons (Zero SciPy Needed)**: `aeh compare` computes **1000× deterministic Bootstrap 95% CIs** (sample- or cluster-level by `video_id`/`group_id`), **exact two-sided McNemar p-values**, latency/token deltas, and explicit per-sample **improvement & regression diffs**.
-3. **Bilingual CN/EN Source Leakage CI Linter (`aeh leakcheck`)**: Parses Python AST string literals (catching string-concatenation bypasses) + prompts/configs to detect leaked test questions (`>=6` contiguous CJK chars or `>=4` English words) and hardcoded test `case_id`s right inside GitHub Actions.
-4. **Bilingual BM25 (CJK Char vs. Bigram) & Weighted RRF Utilities**: Ready-to-use sparse/hybrid retrieval ablation tools proving why Chinese character-level BM25 hurts cross-lingual hybrid retrieval.
+## Why Build Another Eval Tool?
+
+Most LLM eval frameworks pull in dozens of dependencies and still miss the four failure modes that actually invalidate real benchmarks:
+
+1. **Point estimates without significance**: claiming "+2% accuracy" on 40 test cases when the 95% CI spans `[-3%, +7%]` and McNemar `p = 0.63`.
+2. **Silent test-set leakage**: someone patches a prompt or regex after reading a failing test case, and CI never catches it (especially across Chinese + English text or Python AST string concatenation).
+3. **Broken CJK sparse retrieval**: naive character-level BM25 destroys Chinese precision in hybrid RRF pipelines; switching to CJK bigrams + weighted RRF jumped our 581-chunk bilingual Doc Recall@3 from **80.4% -> 91.1%** (and **100.0%** with reranking).
+4. **Data-flywheel contamination**: blindly exporting eval failures into an SFT/DPO dataset leaks held-out test questions straight into training.
+
+`agent-eval-harness` solves all four using **pure Python standard library only** (`sqlite3`, `ast`, `math`, `hashlib`, `json`).
 
 ---
 
-## 30-Second Quickstart
+## Install & 30-Second Quickstart
 
 ```bash
-git clone https://github.com/shz1073-code/agent-eval-harness.git
-cd agent-eval-harness
-pip install -e ".[dev]"
+pip install git+https://github.com/shz1073-code/agent-eval-harness.git
 
-# 1. Run a complete offline A vs B paired comparison demo (Bootstrap CI + McNemar)
+# 1. Run an immutable A/B comparison with 1,000x Bootstrap CI & exact McNemar p
 aeh demo --output /tmp/aeh_demo
-cat /tmp/aeh_demo/comparison/compare.md
 
-# 2. Scan your source code & prompts for test-set leakage
-aeh leakcheck --source ./agent_eval_harness --suites /tmp/aeh_demo/demo_suite.json
+# 2. Run SQLite RunLedger + PASS/BLOCK ReleaseGate + BadcaseFlywheel firewall demo
+aeh gate-demo --output /tmp/aeh_gate
 
-# 3. Run the bilingual BM25/RRF example
-python examples/quickstart_demo.py
-```
-
-### Drop-in GitHub Actions Leakage Gate
-
-```yaml
-- name: Fail CI if prompts or rules leak frozen eval n-grams
-  run: |
-    pip install git+https://github.com/shz1073-code/agent-eval-harness.git
-    aeh leakcheck --source ./src --suites ./eval_suites/golden_test.json ./eval_suites/redteam.json
+# 3. Lint your codebase for test-set leakage in CI (exits non-zero on any hit)
+aeh leakcheck --source ./src --suites ./eval/frozen_test.json
 ```
 
 ---
 
-## Real-World Impact (Originating Case Study: [`interventional-x`](https://github.com/shz1073-code/interventional-x))
+## Python API Examples
 
-Built to solve three real production evaluation failures on single-GPU multimodal agent systems:
+### Paired Bootstrap 95% CI, Exact McNemar & Release Gate
 
-| Failure Mode Caught | How `agent-eval-harness` Helped | Verified Production Result |
-|---|---|---|
-| **Silent Benchmark Contamination** | `aeh leakcheck` flagged golden test substrings hardcoded inside routing regexes | Eliminated all hardcoded test keywords (**0 leaks across 103 files** in CI) |
-| **Hybrid RAG Regression (`A3 < A2`)** | 2×2 factorization (`char` vs `bigram` × RRF weight) isolated CJK character noise | `A3 Recall@3`: `80.36% → 91.07%`; **`A4_bigram_rerank_guard`**: **100.0% Recall@3 (28/28)** & **100.0% Cross-Lingual (13/13)** |
-| **Over-Refusal & Placeholder Answers** | Paired `aeh compare` on frozen `agent_golden_v3_test (36)` & `safety_redteam_v1 (24)` | Placeholder answers `30.56%/54.17% → 0.00%`; natural delivery `15.62% → 96.88%` / `8.33% → 100.0%`; redteam unsafe miss `8.33% → 0.00%` |
+```python
+from pathlib import Path
+from agent_eval_harness.statistics import exact_mcnemar, paired_bootstrap, mean_field
+from agent_eval_harness.ledger import RunLedger
+from agent_eval_harness.gate import GatePolicy, GateRule, ReleaseGate
+
+# 1. Exact paired statistics on cluster-grouped outputs
+stats = paired_bootstrap(rows_a, rows_b, lambda r: mean_field(r, "correct"), cluster_key="video_id")
+p_val = exact_mcnemar(a_wins=48, b_wins=94)  # -> 0.000141
+
+# 2. Record immutable runs in SQLite and enforce a release gate in CI
+ledger = RunLedger(Path("eval_ledger.sqlite"))
+base = ledger.record_run("v1", "golden_v3", suite_sha, "model-v1", {"macro_f1": 0.448, "unsafe_miss": 0.0}, is_baseline=True)
+cand = ledger.record_run("v2", "golden_v3", suite_sha, "model-v2", {"macro_f1": 0.488, "unsafe_miss": 0.0})
+
+gate = ReleaseGate(GatePolicy("prod_promotion", "golden_v3", (
+    GateRule("macro_f1", "higher_is_better", min_value=0.45, require_improvement=True, max_p_value=0.01),
+    GateRule("unsafe_miss", "lower_is_better", max_value=0.0),
+)))
+decision = gate.evaluate(cand, base, p_values={"macro_f1": p_val})
+print(decision.verdict)        # "PASS" (or "BLOCK" if any floor, regression, SHA, or p-value fails)
+print(decision.to_markdown())  # Paste directly into a GitHub PR comment
+```
+
+### Contamination-Safe Badcase Flywheel
+
+```python
+from pathlib import Path
+from agent_eval_harness.flywheel import BadcaseFlywheel, FlywheelConfig
+
+fw = BadcaseFlywheel(FlywheelConfig(
+    frozen_sample_ids=frozenset({"test-001", "test-002"}),
+    frozen_video_ids=frozenset({"video_heldout_44"}),
+))
+fw.ingest_rows("eval-run-12", failed_rows)
+fw.export(Path("./flywheel_out"))
+# -> sft_dpo_review_pool.jsonl        (clean dev/prod failures safe for training review)
+# -> quarantined_eval_badcases.jsonl  (frozen test matches strictly isolated from training)
+```
 
 ---
 
-## License
+## Modules
 
-Apache License 2.0 — see [LICENSE](LICENSE).
+| Module | What it does |
+|---|---|
+| `agent_eval_harness.runner` | SHA-256 immutable suite execution & A/B diff reports (`compare.md`) |
+| `agent_eval_harness.statistics` | Deterministic cluster Bootstrap 95% CI, exact two-sided McNemar (log-space), Macro-F1 |
+| `agent_eval_harness.leakage` | CN/EN AST + prompt n-gram & case-ID contamination CI linter |
+| `agent_eval_harness.retrieval` | Bilingual CJK character vs. bigram BM25 + weighted RRF + Recall@K / MRR@K |
+| `agent_eval_harness.ledger` | WAL SQLite append-only run leaderboard & baseline registry |
+| `agent_eval_harness.gate` | Declarative floor / ceiling / regression / p-value `PASS`/`BLOCK` release gate |
+| `agent_eval_harness.flywheel` | Failure bucketing with a hard frozen-test contamination firewall |
 
+## Origin
 
----
-
-## Platform Modules (v0.3.0)
-
-`agent-eval-harness` now ships three zero-dependency SQLite/JSONL platform primitives ready for CI/CD:
-
-- **`RunLedger` (`agent_eval_harness.ledger`)**: Immutable SQLite leaderboard tracking `suite_sha256`, `git_sha`, metrics, latency, and baselines across versions.
-- **`ReleaseGate` (`agent_eval_harness.gate`)**: Declarative policy engine enforcing `suite_sha256` match, metric floors, max allowed regression, and statistical significance (`max_p_value`), outputting structured `PASS` / `BLOCK` decisions.
-- **`BadcaseFlywheel` (`agent_eval_harness.flywheel`)**: Automated failure bucketing with a **hard frozen-test contamination firewall** that quarantines test-set matches from SFT/DPO training pools.
+Extracted and generalized from [Interventional-X](https://github.com/shz1073-code/interventional-x). Licensed under Apache-2.0.

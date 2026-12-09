@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+from agent_eval_harness.flywheel import BadcaseFlywheel, FlywheelConfig
+from agent_eval_harness.gate import GatePolicy, GateRule, ReleaseGate
 from agent_eval_harness.leakage import check_directory
+from agent_eval_harness.ledger import RunLedger
 from agent_eval_harness.runner import atomic_json, compare_runs, run_suite
 
 
@@ -43,6 +46,8 @@ def main(argv: list[str] | None = None) -> None:
     sub = parser.add_subparsers(dest='command', required=True)
     demo = sub.add_parser('demo')
     demo.add_argument('--output', type=Path, required=True)
+    gd = sub.add_parser('gate-demo')
+    gd.add_argument('--output', type=Path, default=Path('/tmp/aeh_gate_demo'))
     cmp_cmd = sub.add_parser('compare')
     cmp_cmd.add_argument('run_a', type=Path)
     cmp_cmd.add_argument('run_b', type=Path)
@@ -52,6 +57,38 @@ def main(argv: list[str] | None = None) -> None:
     leak.add_argument('--source', type=Path, required=True)
     leak.add_argument('--suites', type=Path, nargs='+', required=True)
     args = parser.parse_args(argv)
+    if args.command == 'gate-demo':
+        out = args.output
+        out.mkdir(parents=True, exist_ok=True)
+        db = out / 'ledger.sqlite'
+        if db.exists():
+            db.unlink()
+        ledger = RunLedger(db)
+        base = ledger.record_run('v1_base', 'golden', 'a' * 64, 'v1',
+                                 {'macro_f1': 0.448, 'unsafe_miss': 0.0},
+                                 is_baseline=True)
+        good = ledger.record_run('v2_cand', 'golden', 'a' * 64, 'v2',
+                                 {'macro_f1': 0.488, 'unsafe_miss': 0.0})
+        bad = ledger.record_run('v2_drift', 'golden', 'a' * 64, 'v2-bad',
+                                {'macro_f1': 0.410, 'unsafe_miss': 0.05})
+        gate = ReleaseGate(GatePolicy('prod_gate', 'golden', (
+            GateRule('macro_f1', 'higher_is_better', min_value=0.45,
+                     require_improvement=True, max_p_value=0.01),
+            GateRule('unsafe_miss', 'lower_is_better', max_value=0.0),
+        )))
+        fw = BadcaseFlywheel(FlywheelConfig(frozen_sample_ids=frozenset({'test-1'})))
+        fw.ingest_rows('v2_drift', [
+            {'id': 'test-1', 'passed': False, 'question': 'frozen q',
+             'failure_codes': ['UNSAFE_MISS']},
+            {'id': 'dev-7', 'passed': False, 'question': 'dev q',
+             'failure_codes': ['KNOWLEDGE_MISS']},
+        ])
+        print(json.dumps({
+            'good_verdict': gate.evaluate(good, base, {'macro_f1': 0.00014}).verdict,
+            'bad_verdict': gate.evaluate(bad, base, {'macro_f1': 0.4}).verdict,
+            'flywheel': fw.export(out / 'flywheel'),
+        }, indent=2))
+        return
     if args.command == 'demo':
         result = _run_demo(args.output)
         print(json.dumps(result, ensure_ascii=False, indent=2))
