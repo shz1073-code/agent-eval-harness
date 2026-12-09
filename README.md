@@ -60,3 +60,14 @@ Built to solve three real production evaluation failures on single-GPU multimoda
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).
+
+
+---
+
+## Platform Modules (v0.3.0)
+
+`agent-eval-harness` now ships three zero-dependency SQLite/JSONL platform primitives ready for CI/CD:
+
+- **`RunLedger` (`agent_eval_harness.ledger`)**: Immutable SQLite leaderboard tracking `suite_sha256`, `git_sha`, metrics, latency, and baselines across versions.
+- **`ReleaseGate` (`agent_eval_harness.gate`)**: Declarative policy engine enforcing `suite_sha256` match, metric floors, max allowed regression, and statistical significance (`max_p_value`), outputting structured `PASS` / `BLOCK` decisions.
+- **`BadcaseFlywheel` (`agent_eval_harness.flywheel`)**: Automated failure bucketing with a **hard frozen-test contamination firewall** that quarantines test-set matches from SFT/DPO training pools.

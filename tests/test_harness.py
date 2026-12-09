@@ -95,3 +95,38 @@ def test_immutable_run_compare_and_cli_demo(tmp_path: Path) -> None:
         text=True,
     )
     assert json.loads(out)['count'] == 16
+
+
+def test_run_ledger_release_gate_and_flywheel(tmp_path: Path) -> None:
+    from agent_eval_harness.flywheel import BadcaseFlywheel, FlywheelConfig
+    from agent_eval_harness.gate import GatePolicy, GateRule, ReleaseGate
+    from agent_eval_harness.ledger import RunConflictError, RunLedger
+
+    ledger = RunLedger(tmp_path / 'ledger.sqlite')
+    base = ledger.record_run(
+        'base', 'suite_v1', 'a' * 64, 'm1', {'macro_f1': 0.45, 'unsafe_miss': 0.0},
+        is_baseline=True,
+    )
+    with pytest.raises(RunConflictError):
+        ledger.record_run('base', 'suite_v1', 'a' * 64, 'm1', {'macro_f1': 0.5})
+    cand = ledger.record_run(
+        'cand', 'suite_v1', 'a' * 64, 'm2', {'macro_f1': 0.49, 'unsafe_miss': 0.0},
+    )
+    bad = ledger.record_run(
+        'bad', 'suite_v1', 'a' * 64, 'm3', {'macro_f1': 0.40, 'unsafe_miss': 0.05},
+    )
+    gate = ReleaseGate(GatePolicy('prod', 'suite_v1', (
+        GateRule('macro_f1', 'higher_is_better', min_value=0.45, require_improvement=True,
+                 max_p_value=0.01),
+        GateRule('unsafe_miss', 'lower_is_better', max_value=0.0),
+    )))
+    assert gate.evaluate(cand, base, p_values={'macro_f1': 0.001}).verdict == 'PASS'
+    assert gate.evaluate(bad, base, p_values={'macro_f1': 0.5}).verdict == 'BLOCK'
+
+    fw = BadcaseFlywheel(FlywheelConfig(frozen_sample_ids=frozenset({'frozen-1'})))
+    out = fw.ingest_rows('r1', [
+        {'id': 'frozen-1', 'passed': False, 'question': 'q1', 'failure_codes': ['MISS']},
+        {'id': 'dev-1', 'passed': False, 'question': 'q2', 'failure_codes': ['MISS']},
+    ])
+    assert out['quarantined_eval_only'] == 1 and out['added_to_train_pool'] == 1
+    assert fw.export(tmp_path / 'fw')['total_unique_badcases'] == 2
