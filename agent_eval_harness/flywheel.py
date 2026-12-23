@@ -9,11 +9,18 @@ from pathlib import Path
 from typing import Any
 
 
+_NESTED_CONTAINERS = ('source', 'source_clip', 'metadata', 'meta', 'provenance')
+_SAMPLE_ID_KEYS = ('id', 'sample_id')
+_VIDEO_ID_KEYS = ('video_id', 'case_id', 'source_video_id')
+
+
 @dataclass(frozen=True)
 class FlywheelConfig:
     frozen_sample_ids: frozenset[str] = frozenset()
     frozen_video_ids: frozenset[str] = frozenset()
     frozen_questions: frozenset[str] = frozenset()
+    allowed_dev_sample_ids: frozenset[str] = frozenset()
+    allowed_dev_video_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -27,6 +34,7 @@ class FlywheelRecord:
     model_output: str
     expected_hint: str
     destination: str  # 'train_review_pool' | 'quarantined_eval_only'
+    quarantine_reason: str = ''
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -34,6 +42,34 @@ class FlywheelRecord:
 
 def _norm(text: str) -> str:
     return ' '.join(text.strip().lower().split())
+
+
+def _extract_candidate_ids(row: dict[str, Any]) -> tuple[set[str], set[str], bool]:
+    """Collect top-level and nested sample/video IDs and detect conflicting source video IDs."""
+    sample_ids: set[str] = set()
+    video_ids: set[str] = set()
+    for key in _SAMPLE_ID_KEYS:
+        val = str(row.get(key) or '').strip()
+        if val:
+            sample_ids.add(val)
+    for key in _VIDEO_ID_KEYS:
+        val = str(row.get(key) or '').strip()
+        if val:
+            video_ids.add(val)
+    for container in _NESTED_CONTAINERS:
+        nested = row.get(container)
+        if not isinstance(nested, dict):
+            continue
+        for key in _SAMPLE_ID_KEYS:
+            val = str(nested.get(key) or '').strip()
+            if val:
+                sample_ids.add(val)
+        for key in _VIDEO_ID_KEYS:
+            val = str(nested.get(key) or '').strip()
+            if val:
+                video_ids.add(val)
+    conflicting_video = len(video_ids) > 1
+    return sample_ids, video_ids, conflicting_video
 
 
 class BadcaseFlywheel:
@@ -45,14 +81,30 @@ class BadcaseFlywheel:
         self._records: dict[str, FlywheelRecord] = {}
         self.duplicates_skipped = 0
 
-    def _is_frozen_contaminated(self, sample_id: str, video_id: str, question: str) -> bool:
-        if sample_id and sample_id in self.config.frozen_sample_ids:
-            return True
-        if video_id and video_id in self.config.frozen_video_ids:
-            return True
+    def _quarantine_reason(
+        self,
+        sample_ids: set[str],
+        video_ids: set[str],
+        question: str,
+        conflicting_video: bool,
+    ) -> str:
+        if sample_ids & self.config.frozen_sample_ids:
+            return 'frozen_eval_match'
+        if video_ids & self.config.frozen_video_ids:
+            return 'frozen_eval_match'
         if question and _norm(question) in self._norm_questions:
-            return True
-        return False
+            return 'frozen_eval_match'
+        if conflicting_video:
+            return 'conflicting_source_id'
+        has_dev_allowlist = bool(
+            self.config.allowed_dev_sample_ids or self.config.allowed_dev_video_ids
+        )
+        if has_dev_allowlist:
+            matched_sample = bool(sample_ids & self.config.allowed_dev_sample_ids)
+            matched_video = bool(video_ids & self.config.allowed_dev_video_ids)
+            if not (matched_sample or matched_video):
+                return 'unverified_development_origin'
+        return ''
 
     def ingest_rows(self, run_id: str, rows: list[dict[str, Any]]) -> dict[str, int]:
         """Ingest failed evaluation rows, deduplicating and quarantining frozen-test matches."""
@@ -66,8 +118,13 @@ class BadcaseFlywheel:
             )
             if not failed:
                 continue
-            sample_id = str(row.get('id') or row.get('sample_id') or '')
-            video_id = str(row.get('video_id') or row.get('case_id') or '')
+            sample_ids, video_ids, conflicting_video = _extract_candidate_ids(row)
+            sample_id = str(row.get('id') or row.get('sample_id') or (
+                sorted(sample_ids)[0] if sample_ids else ''
+            ))
+            video_id = str(row.get('video_id') or row.get('case_id') or (
+                sorted(video_ids)[0] if video_ids else ''
+            ))
             question = str(row.get('question') or '')
             output = str(row.get('answer') or row.get('output') or row.get('prediction') or '')
             expected = str(row.get('expected') or row.get('label') or '')
@@ -75,15 +132,18 @@ class BadcaseFlywheel:
                 [str(row['error'])] if row.get('error') else ['UNSPECIFIED_FAILURE']
             )
             codes = tuple(sorted({str(c) for c in codes_raw}))
-            fp_src = f'{sample_id}|{video_id}|{_norm(question)}|{"+".join(codes)}'
+            fp_src = (
+                f'{"+".join(sorted(sample_ids))}|{"+".join(sorted(video_ids))}'
+                f'|{_norm(question)}|{"+".join(codes)}'
+            )
             fp = hashlib.sha256(fp_src.encode('utf-8')).hexdigest()[:16]
             if fp in self._records:
                 self.duplicates_skipped += 1
                 dupes += 1
                 continue
-            contaminated = self._is_frozen_contaminated(sample_id, video_id, question)
-            dest = 'quarantined_eval_only' if contaminated else 'train_review_pool'
-            if contaminated:
+            reason = self._quarantine_reason(sample_ids, video_ids, question, conflicting_video)
+            dest = 'quarantined_eval_only' if reason else 'train_review_pool'
+            if reason:
                 quarantined += 1
             else:
                 added += 1
@@ -97,6 +157,7 @@ class BadcaseFlywheel:
                 model_output=output[:400],
                 expected_hint=expected[:200],
                 destination=dest,
+                quarantine_reason=reason,
             )
         return {'added_to_train_pool': added, 'quarantined_eval_only': quarantined,
                 'duplicates_skipped': dupes}
@@ -106,9 +167,12 @@ class BadcaseFlywheel:
         train_pool = [r for r in records if r.destination == 'train_review_pool']
         quarantined = [r for r in records if r.destination == 'quarantined_eval_only']
         buckets: Counter[str] = Counter()
+        reasons: Counter[str] = Counter()
         for rec in records:
             for code in rec.failure_codes:
                 buckets[code] += 1
+            if rec.quarantine_reason:
+                reasons[rec.quarantine_reason] += 1
         return {
             'total_unique_badcases': len(records),
             'train_review_pool_count': len(train_pool),
@@ -116,8 +180,10 @@ class BadcaseFlywheel:
             'duplicates_skipped': self.duplicates_skipped,
             'contamination_firewall_active': bool(
                 self.config.frozen_sample_ids or self.config.frozen_video_ids
-                or self._norm_questions
+                or self._norm_questions or self.config.allowed_dev_sample_ids
+                or self.config.allowed_dev_video_ids
             ),
+            'quarantine_reasons': dict(reasons.most_common()),
             'failure_buckets': dict(buckets.most_common()),
         }
 

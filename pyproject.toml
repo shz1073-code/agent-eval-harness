@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-eval-harness"
-version = "0.3.0"
-description = "Zero-dependency eval harness, paired Bootstrap/McNemar comparison, CN/EN source leakage CI linter, and bilingual BM25/RRF ablation"
+version = "0.4.0"
+description = "Zero-dependency AI eval & reliable execution infra: verified release gates, contamination firewall, SQLite WAL lease queue, and paired stats"
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10"

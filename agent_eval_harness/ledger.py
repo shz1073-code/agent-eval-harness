@@ -1,7 +1,8 @@
-"""SQLite-backed immutable evaluation run ledger for cross-version leaderboards and trends."""
+"""SQLite-backed immutable evaluation run ledger with SHA-256 verified metric provenance."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -28,9 +29,54 @@ class EvalRunRecord:
     is_baseline: bool
     notes: str
     created_at: float
+    evidence: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _extract_json_path(payload: Any, keys: tuple[str, ...] | list[str]) -> float:
+    cur = payload
+    for key in keys:
+        if isinstance(cur, dict) and key in cur:
+            cur = cur[key]
+        else:
+            raise KeyError('.'.join(keys))
+    return float(cur)
+
+
+def _resolve_metric_paths(
+    payload: Any,
+    metrics: dict[str, float],
+    metric_paths: dict[str, tuple[str, ...]] | None,
+) -> dict[str, list[str]]:
+    resolved: dict[str, list[str]] = {}
+    for name, expected in metrics.items():
+        if metric_paths is not None:
+            if name not in metric_paths:
+                raise ValueError(f'evidence_metric_path_missing:{name}')
+            path = tuple(metric_paths[name])
+            actual = _extract_json_path(payload, path)
+        elif isinstance(payload, dict) and name in payload:
+            path = (name,)
+            actual = float(payload[name])
+        elif (
+            isinstance(payload, dict)
+            and isinstance(payload.get('metrics'), dict)
+            and name in payload['metrics']
+        ):
+            path = ('metrics', name)
+            actual = float(payload['metrics'][name])
+        else:
+            raise ValueError(f'evidence_metric_not_found:{name}')
+        if abs(actual - expected) > 1e-9:
+            raise ValueError(f'evidence_metric_mismatch:{name}:{actual}!={expected}')
+        resolved[name] = list(path)
+    return resolved
 
 
 class RunLedger:
@@ -55,9 +101,17 @@ class RunLedger:
                     total_tokens INTEGER,
                     is_baseline INTEGER NOT NULL,
                     notes TEXT NOT NULL,
-                    created_at REAL NOT NULL
+                    created_at REAL NOT NULL,
+                    evidence_json TEXT NOT NULL DEFAULT '{}'
                 )
             ''')
+            cols = {
+                str(r['name']) for r in db.execute('PRAGMA table_info(eval_runs)').fetchall()
+            }
+            if 'evidence_json' not in cols:
+                db.execute(
+                    "ALTER TABLE eval_runs ADD COLUMN evidence_json TEXT NOT NULL DEFAULT '{}'"
+                )
             db.execute(
                 'CREATE INDEX IF NOT EXISTS idx_runs_suite ON eval_runs (suite_name, created_at)'
             )
@@ -68,6 +122,7 @@ class RunLedger:
         return conn
 
     def _row_to_record(self, row: sqlite3.Row) -> EvalRunRecord:
+        ev_raw = row['evidence_json'] if 'evidence_json' in row.keys() else '{}'
         return EvalRunRecord(
             run_id=row['run_id'],
             suite_name=row['suite_name'],
@@ -82,6 +137,7 @@ class RunLedger:
             is_baseline=bool(row['is_baseline']),
             notes=row['notes'],
             created_at=float(row['created_at']),
+            evidence=json.loads(ev_raw or '{}'),
         )
 
     def record_run(
@@ -99,10 +155,26 @@ class RunLedger:
         total_tokens: int | None = None,
         is_baseline: bool = False,
         notes: str = '',
+        source_path: Path | None = None,
+        metric_paths: dict[str, tuple[str, ...]] | None = None,
     ) -> EvalRunRecord:
         if not run_id or not suite_name or not suite_sha256 or not metrics:
             raise ValueError('invalid_run_metadata')
         clean_metrics = {str(k): float(v) for k, v in metrics.items()}
+        evidence: dict[str, Any] = {}
+        if source_path is not None:
+            src = Path(source_path).resolve()
+            if not src.exists():
+                raise FileNotFoundError(f'evidence_source_missing:{src}')
+            digest = _sha256_file(src)
+            payload = json.loads(src.read_text(encoding='utf-8'))
+            resolved_paths = _resolve_metric_paths(payload, clean_metrics, metric_paths)
+            evidence = {
+                'source_path': str(src),
+                'source_sha256': digest,
+                'metric_paths': resolved_paths,
+                'verified_at_record': True,
+            }
         now = time.time()
         with self._connect() as db:
             existing = db.execute(
@@ -118,15 +190,44 @@ class RunLedger:
                 '''INSERT INTO eval_runs
                    (run_id, suite_name, suite_sha256, model_version, git_sha, dataset_asset_id,
                     metrics_json, latency_p50_ms, latency_p95_ms, total_tokens, is_baseline,
-                    notes, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    notes, created_at, evidence_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 (
                     run_id, suite_name, suite_sha256, model_version, git_sha, dataset_asset_id,
                     json.dumps(clean_metrics, sort_keys=True), latency_p50_ms, latency_p95_ms,
                     total_tokens, int(is_baseline), notes, now,
+                    json.dumps(evidence, sort_keys=True),
                 ),
             )
         return self.get(run_id)
+
+    def verify_evidence(self, run_id: str) -> tuple[bool, str]:
+        """Re-hash the recorded metric JSON artifact and verify every recorded metric matches."""
+        rec = self.get(run_id)
+        ev = rec.evidence
+        if not ev or 'source_path' not in ev or 'source_sha256' not in ev:
+            return False, 'no_evidence_recorded'
+        src = Path(str(ev['source_path']))
+        if not src.exists():
+            return False, 'evidence_file_missing'
+        if _sha256_file(src) != str(ev['source_sha256']):
+            return False, 'evidence_sha256_tampered'
+        try:
+            payload = json.loads(src.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return False, 'evidence_json_invalid'
+        paths = ev.get('metric_paths') or {}
+        for metric_name, expected in rec.metrics.items():
+            key_path = paths.get(metric_name)
+            if not key_path:
+                return False, f'evidence_path_missing:{metric_name}'
+            try:
+                actual = _extract_json_path(payload, key_path)
+            except (KeyError, TypeError, ValueError):
+                return False, f'evidence_metric_missing:{metric_name}'
+            if abs(actual - expected) > 1e-9:
+                return False, f'evidence_metric_mismatch:{metric_name}'
+        return True, 'ok'
 
     def get(self, run_id: str) -> EvalRunRecord:
         with self._connect() as db:

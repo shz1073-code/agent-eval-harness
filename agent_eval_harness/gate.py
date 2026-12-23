@@ -1,10 +1,10 @@
-"""Declarative Release Gate policy engine: enforce metric floors, regressions, and stats."""
+"""Declarative Release Gate policy engine: enforce floors, regressions, stats, and provenance."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from agent_eval_harness.ledger import EvalRunRecord
+from agent_eval_harness.ledger import EvalRunRecord, RunLedger
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,7 @@ class GatePolicy:
     suite_name: str
     rules: tuple[GateRule, ...]
     require_matching_suite_sha: bool = True
+    require_verified_evidence: bool = False
 
 
 @dataclass(frozen=True)
@@ -84,10 +85,43 @@ class ReleaseGate:
         candidate: EvalRunRecord,
         baseline: EvalRunRecord | None = None,
         p_values: dict[str, float] | None = None,
+        *,
+        ledger: RunLedger | None = None,
     ) -> GateDecision:
         if candidate.suite_name != self.policy.suite_name:
             raise ValueError('candidate_suite_policy_mismatch')
         checks: list[RuleEvaluation] = []
+        if self.policy.require_verified_evidence:
+            if ledger is None:
+                checks.append(RuleEvaluation(
+                    'evidence_provenance', None, None, None, False,
+                    'ledger_required_for_evidence_verification',
+                ))
+                return GateDecision(
+                    self.policy.policy_id, self.policy.suite_name, candidate.run_id,
+                    baseline.run_id if baseline else None, 'BLOCK', tuple(checks),
+                )
+            ok, reason = ledger.verify_evidence(candidate.run_id)
+            if not ok:
+                checks.append(RuleEvaluation(
+                    'evidence_provenance', None, None, None, False, f'candidate:{reason}',
+                ))
+                return GateDecision(
+                    self.policy.policy_id, self.policy.suite_name, candidate.run_id,
+                    baseline.run_id if baseline else None, 'BLOCK', tuple(checks),
+                )
+            if baseline is not None and baseline.evidence:
+                b_ok, b_reason = ledger.verify_evidence(baseline.run_id)
+                if not b_ok:
+                    checks.append(RuleEvaluation(
+                        'evidence_provenance', None, None, None, False, f'baseline:{b_reason}',
+                    ))
+                    return GateDecision(
+                        self.policy.policy_id, self.policy.suite_name, candidate.run_id,
+                        baseline.run_id, 'BLOCK', tuple(checks),
+                    )
+            checks.append(RuleEvaluation('evidence_provenance', 1.0, 1.0, 0.0, True, 'ok'))
+
         if self.policy.require_matching_suite_sha and baseline is not None:
             if candidate.suite_sha256 != baseline.suite_sha256:
                 checks.append(RuleEvaluation(

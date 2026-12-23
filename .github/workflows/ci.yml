@@ -22,3 +22,5 @@ jobs:
       - run: python scripts/check_release_hygiene.py
       - run: pytest tests -q
       - run: aeh demo --output /tmp/aeh_ci_demo
+      - run: aeh gate-demo --output /tmp/aeh_ci_gate
+      - run: aeh queue-demo --output /tmp/aeh_ci_queue
