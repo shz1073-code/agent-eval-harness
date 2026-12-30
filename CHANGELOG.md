@@ -1,19 +1,17 @@
 # Changelog
 
+## v0.5.0 (2026-12-29)
+- **Anytime-Valid Sequential Release Gate (`agent_eval_harness/sequential.py`)**: Waudby-Smith & Ramdas betting e-processes with SQLite WAL persistence, fingerprint verification, idempotent `event_id` deduplication, finite-population without-replacement (WoR) support, and cluster-level mean aggregation (`aeh sequential-demo`).
+- **Judge Calibration & Exact Binomial Power Planner (`agent_eval_harness/judge_calibration.py`)**: Rogan-Gladen correction, exact log-space Clopper-Pearson intervals with optional Bonferroni calibration-uncertainty propagation, exact one-sided sample-size/MDE planning under noisy judges (`365` perfect vs. `710` at `TPR=TNR=0.90`), and `judge_calibration_audit` (`aeh power-plan`).
+- **Deterministic Multi-Turn Replay & Fault Injection (`agent_eval_harness/replay.py`)**: `TraceRecorder`, `ReplayEngine` (`exact`, `policy`, `counterfactual`), 9 contract-level tool faults, circuit breakers, and causal fault attribution campaigns (`aeh replay-demo`).
+- **Retrieval & Packaging Upgrades**: added inverted-index duplicate-ID validation, true `recall_at_k` vs. `hit_at_k`, binary/graded `ndcg_at_k`, PEP 561 `py.typed`, unified `agent_eval_harness/__init__.py` exports, `tempfile.gettempdir()` CLI defaults, and optional `--output` on `aeh demo`.
+- **P0 Hardening**: hardened `RunLedger`, `ReleaseGate`, `BadcaseFlywheel`, `statistics`, `leakage`, and `runner` edge cases while remaining 100% Python stdlib-only.
+
 ## v0.4.0 (2026-12-23)
-- **SHA-256 Verified Metric Provenance (`ledger.py`, `gate.py`)**: `RunLedger.record_run()` now supports `source_path` + `metric_paths` binding to file SHA-256 digests with `verify_evidence()`; `GatePolicy(require_verified_evidence=True)` blocks missing or silently tampered metric artifacts fail-closed.
-- **4-Layer Contamination Firewall (`flywheel.py`)**: scans top-level and nested (`source`, `source_clip`, `metadata`, `meta`, `provenance`) IDs, quarantines conflicting source video IDs (`conflicting_source_id`), and supports strict dev allowlists (`allowed_dev_sample_ids`, `allowed_dev_video_ids`).
-- **Crash-Safe SQLite WAL `LeaseQueue` (`queue.py`)**: zero-dependency multi-process job queue with `BEGIN IMMEDIATE` atomic claiming, fencing-token heartbeats, fail-closed stale lease reaping (`lease_expired`), and transactional idempotent SHA-256 outbox (`aeh queue-demo`).
+- Added SHA-256 verified metric provenance (`ledger.py`, `gate.py`), 4-layer contamination firewall (`flywheel.py`), and crash-safe SQLite WAL `LeaseQueue` (`queue.py`).
 
 ## v0.3.0 (2026-12-09)
-- Added zero-dependency **Evaluation & Data-Flywheel Platform** modules:
-  - `agent_eval_harness.ledger.RunLedger` (append-only SQLite cross-version leaderboard & baseline ledger)
-  - `agent_eval_harness.gate.ReleaseGate` (declarative floor/regression/p-value `PASS`/`BLOCK` release gate)
-  - `agent_eval_harness.flywheel.BadcaseFlywheel` (failure triage with hard frozen-test contamination firewall)
+- Added `RunLedger`, `ReleaseGate`, and `BadcaseFlywheel`.
 
 ## v0.2.0 (2026-12-08)
-- Initial public release of zero-dependency `agent-eval-harness` (`aeh` CLI):
-  - Immutable SHA-256 suite evaluation runs (`runner.py`)
-  - Paired 1,000x cluster Bootstrap 95% CI and exact two-sided McNemar test (`statistics.py`)
-  - CN/EN AST + prompt test-set leakage CI linter (`leakage.py`)
-  - Bilingual CJK character vs. bigram BM25 + weighted RRF ablation (`retrieval.py`)
+- Initial public release: immutable SHA-256 runner, cluster Bootstrap & exact McNemar statistics, CN/EN AST leakage linter, and bilingual CJK sparse BM25 + weighted RRF.

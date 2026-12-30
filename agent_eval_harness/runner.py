@@ -5,12 +5,18 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import tempfile
 import time
 from typing import Any, Callable
 
 from agent_eval_harness.statistics import (
     ComparisonConfig, exact_mcnemar, mean_field, paired_bootstrap, percentile
 )
+
+
+_RESERVED_RESULT_KEYS = frozenset({
+    'id', 'group', 'score', 'correct', 'latency_ms', 'tokens', 'failure_codes',
+})
 
 
 def sha256_file(path: Path) -> str:
@@ -21,15 +27,32 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def atomic_json(path: Path, value: Any) -> None:
+def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + '.tmp')
-    with tmp.open('w', encoding='utf-8') as stream:
-        json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False)
-        stream.write('\n')
-        stream.flush()
-        os.fsync(stream.fileno())
-    tmp.replace(path)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode='w',
+            encoding='utf-8',
+            dir=path.parent,
+            prefix=f'.{path.name}.',
+            suffix='.tmp',
+            delete=False,
+        ) as stream:
+            tmp_path = Path(stream.name)
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def atomic_json(path: Path, value: Any) -> None:
+    text = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
+    _atomic_write_text(path, text)
 
 
 def run_suite(suite_path: Path, profile: dict[str, Any],
@@ -37,7 +60,6 @@ def run_suite(suite_path: Path, profile: dict[str, Any],
               output_dir: Path) -> dict[str, Any]:
     if (output_dir / 'run.json').exists() or (output_dir / 'results.jsonl').exists():
         raise ValueError('immutable_run_already_exists')
-    output_dir.mkdir(parents=True, exist_ok=True)
     suite = json.loads(suite_path.read_text(encoding='utf-8'))
     samples = suite['samples']
     ids = [row['id'] for row in samples]
@@ -47,40 +69,70 @@ def run_suite(suite_path: Path, profile: dict[str, Any],
     profile_sha = hashlib.sha256(
         json.dumps(profile, sort_keys=True, ensure_ascii=False).encode('utf-8')
     ).hexdigest()
+    output_dir.mkdir(parents=True, exist_ok=True)
     rows: list[dict[str, Any]] = []
-    with (output_dir / 'results.jsonl').open('w', encoding='utf-8') as stream:
-        for sample in samples:
-            started = time.perf_counter()
-            outcome = evaluator(sample)
-            latency_ms = outcome.get('latency_ms', (time.perf_counter() - started) * 1000.0)
-            row = {
-                'id': sample['id'],
-                'group': sample.get('group', 'all'),
-                'score': float(outcome.get('score', int(bool(outcome.get('correct', False))))),
-                'correct': bool(outcome.get('correct', False)),
-                'latency_ms': float(latency_ms),
-                'tokens': int(outcome.get('tokens', 0)),
-                'failure_codes': list(outcome.get('failure_codes', [])),
-                **{k: v for k, v in outcome.items() if k not in (
-                    'id', 'group', 'score', 'correct', 'latency_ms', 'tokens', 'failure_codes')},
-            }
-            rows.append(row)
-            stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + '\n')
+    tmp_results: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode='w',
+            encoding='utf-8',
+            dir=output_dir,
+            prefix='.results.jsonl.',
+            suffix='.tmp',
+            delete=False,
+        ) as stream:
+            tmp_results = Path(stream.name)
+            for sample in samples:
+                started = time.perf_counter()
+                outcome = evaluator(sample)
+                latency_ms = outcome.get(
+                    'latency_ms', (time.perf_counter() - started) * 1000.0
+                )
+                sample_meta = {
+                    k: v for k, v in sample.items()
+                    if k not in _RESERVED_RESULT_KEYS and k not in outcome
+                }
+                outcome_extra = {
+                    k: v for k, v in outcome.items() if k not in _RESERVED_RESULT_KEYS
+                }
+                row = {
+                    **sample_meta,
+                    'id': sample['id'],
+                    'group': sample.get('group', 'all'),
+                    'score': float(
+                        outcome.get('score', int(bool(outcome.get('correct', False))))
+                    ),
+                    'correct': bool(outcome.get('correct', False)),
+                    'latency_ms': float(latency_ms),
+                    'tokens': int(outcome.get('tokens', 0)),
+                    'failure_codes': list(outcome.get('failure_codes', [])),
+                    **outcome_extra,
+                }
+                rows.append(row)
+                stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + '\n')
             stream.flush()
-    latencies = [row['latency_ms'] for row in rows]
-    summary = {
-        'status': 'completed',
-        'suite_name': suite.get('suite_name', suite_path.stem),
-        'suite_sha256': suite_sha,
-        'profile_sha256': profile_sha,
-        'profile': profile,
-        'count': len(rows),
-        'main_metric': mean_field(rows, 'score'),
-        'latency_ms': {'p50': percentile(latencies, 0.5), 'p95': percentile(latencies, 0.95)},
-        'total_tokens': sum(row['tokens'] for row in rows),
-    }
-    atomic_json(output_dir / 'run.json', summary)
-    return summary
+            os.fsync(stream.fileno())
+        latencies = [row['latency_ms'] for row in rows]
+        summary = {
+            'status': 'completed',
+            'suite_name': suite.get('suite_name', suite_path.stem),
+            'suite_sha256': suite_sha,
+            'profile_sha256': profile_sha,
+            'profile': profile,
+            'count': len(rows),
+            'main_metric': mean_field(rows, 'score'),
+            'latency_ms': {'p50': percentile(latencies, 0.5), 'p95': percentile(latencies, 0.95)},
+            'total_tokens': sum(row['tokens'] for row in rows),
+        }
+        summary_text = json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
+        os.replace(tmp_results, output_dir / 'results.jsonl')
+        tmp_results = None
+        _atomic_write_text(output_dir / 'run.json', summary_text)
+        return summary
+    except BaseException:
+        if tmp_results is not None:
+            tmp_results.unlink(missing_ok=True)
+        raise
 
 
 def compare_runs(run_a: Path, run_b: Path, output_dir: Path,
@@ -88,12 +140,20 @@ def compare_runs(run_a: Path, run_b: Path, output_dir: Path,
                  cluster_key: str | None = None) -> dict[str, Any]:
     meta_a = json.loads((run_a / 'run.json').read_text(encoding='utf-8'))
     meta_b = json.loads((run_b / 'run.json').read_text(encoding='utf-8'))
+    if meta_a.get('status') != 'completed' or meta_b.get('status') != 'completed':
+        raise ValueError('incomplete_eval_run')
     if meta_a.get('suite_sha256') != meta_b.get('suite_sha256'):
         raise ValueError('suite_sha256_mismatch')
-    rows_a = [json.loads(line) for line in
-              (run_a / 'results.jsonl').read_text(encoding='utf-8').splitlines()]
-    rows_b = [json.loads(line) for line in
-              (run_b / 'results.jsonl').read_text(encoding='utf-8').splitlines()]
+    rows_a = [
+        json.loads(line)
+        for line in (run_a / 'results.jsonl').read_text(encoding='utf-8').splitlines()
+        if line.strip()
+    ]
+    rows_b = [
+        json.loads(line)
+        for line in (run_b / 'results.jsonl').read_text(encoding='utf-8').splitlines()
+        if line.strip()
+    ]
     by_b = {row['id']: row for row in rows_b}
     if [row['id'] for row in rows_a] != [row['id'] for row in rows_b]:
         if set(by_b) != {row['id'] for row in rows_a}:
@@ -141,5 +201,5 @@ def compare_runs(run_a: Path, run_b: Path, output_dir: Path,
         f"Delta tokens: `{report['delta_tokens']:+d}`",
         '',
     ]
-    (output_dir / 'compare.md').write_text('\n'.join(md), encoding='utf-8')
+    _atomic_write_text(output_dir / 'compare.md', '\n'.join(md))
     return report

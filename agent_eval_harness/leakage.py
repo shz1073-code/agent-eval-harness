@@ -56,13 +56,16 @@ def scan_source(text: str, samples: list[dict[str, Any]],
 def check_directory(source_dir: Path, suite_paths: list[Path],
                     cjk_len: int = 6, en_words: int = 4) -> dict[str, Any]:
     samples: list[dict[str, Any]] = []
+    resolved_suites: set[Path] = set()
     for suite_path in suite_paths:
+        resolved_suites.add(suite_path.resolve())
         payload = json.loads(suite_path.read_text(encoding='utf-8'))
         samples.extend(payload.get('samples', payload if isinstance(payload, list) else []))
     files = sorted(
         p for p in source_dir.rglob('*')
-        if p.is_file() and p.suffix in DEFAULT_SUFFIXES and
-        '.git' not in p.parts and '__pycache__' not in p.parts
+        if p.is_file() and p.suffix in DEFAULT_SUFFIXES
+        and '.git' not in p.parts and '__pycache__' not in p.parts
+        and p.resolve() not in resolved_suites
     )
     findings = [
         {**hit, 'path': str(path.relative_to(source_dir))}

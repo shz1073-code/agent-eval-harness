@@ -21,6 +21,11 @@ jobs:
       - run: python scripts/check_style.py
       - run: python scripts/check_release_hygiene.py
       - run: pytest tests -q
-      - run: aeh demo --output /tmp/aeh_ci_demo
-      - run: aeh gate-demo --output /tmp/aeh_ci_gate
-      - run: aeh queue-demo --output /tmp/aeh_ci_queue
+      - name: CLI smoke tests
+        run: |
+          aeh demo
+          aeh gate-demo
+          aeh queue-demo
+          aeh sequential-demo
+          aeh power-plan --p0 0.80 --p1 0.85 --tpr 0.90 --tnr 0.90
+          aeh replay-demo
