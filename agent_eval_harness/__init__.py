@@ -2,6 +2,20 @@
 from __future__ import annotations
 
 from agent_eval_harness import judge_calibration, replay, retrieval, sequential
+from agent_eval_harness.conformal_gate import (
+    ConformalAbstentionGate,
+    ConformalCalibrationConfig,
+    ConformalRiskThreshold,
+    SelectiveDecision,
+    benchmark_conformal_abstention,
+    calibrate_conformal_risk_threshold,
+)
+from agent_eval_harness.otel_export import (
+    export_otlp_json,
+    otlp_json_to_trace_summary,
+    trace_to_otlp_json,
+    validate_otlp_payload,
+)
 from agent_eval_harness.drift_monitor import (
     DriftDecision,
     DriftMonitor,
@@ -81,9 +95,19 @@ from agent_eval_harness.statistics import (
     percentile,
 )
 
-__version__ = '0.6.0'
+__version__ = '0.7.0'
 
 __all__ = [
+    'export_otlp_json',
+    'otlp_json_to_trace_summary',
+    'trace_to_otlp_json',
+    'validate_otlp_payload',
+    'ConformalAbstentionGate',
+    'ConformalCalibrationConfig',
+    'ConformalRiskThreshold',
+    'SelectiveDecision',
+    'benchmark_conformal_abstention',
+    'calibrate_conformal_risk_threshold',
     '__version__',
     'mcp_replay',
     'MCPMessage',

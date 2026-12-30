@@ -9,6 +9,9 @@ import random
 import tempfile
 from typing import Any
 
+from agent_eval_harness.conformal_gate import benchmark_conformal_abstention
+from agent_eval_harness.otel_export import export_otlp_json, otlp_json_to_trace_summary
+from agent_eval_harness.replay import TraceRecorder
 from agent_eval_harness.drift_monitor import DriftMonitorConfig, benchmark_arl_and_detection_delay
 from agent_eval_harness.mcp_replay import (
     MCPFaultAdapter, MCPFaultSpec, MCPToolContractValidator,
@@ -355,6 +358,25 @@ def _mcp_demo() -> dict[str, Any]:
     }
 
 
+def _otlp_demo(path: Path) -> dict[str, Any]:
+    recorder = TraceRecorder('demo-turn', 'lookup', metadata={
+        'start_time_unix_nano': 1700000000000000000,
+    })
+    recorder.record('model_call', 'local', {}, {}, latency_ms=12.345678, tokens=37)
+    recorder.record('guard_decision', 'grounded', {}, {}, latency_ms=.125)
+    turn = recorder.finalize({}, True)
+    mcp = mcp_transcript_to_trace([
+        {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+         'params': {'name': 'lookup', 'arguments': {}}},
+        {'jsonrpc': '2.0', 'id': 1, 'result': {'isError': True, 'content': []}},
+    ], trace_id='demo-mcp', task_id='lookup')
+    data = export_otlp_json([turn, mcp], path)
+    loaded = json.loads(path.read_text(encoding='utf8'))
+    return {**otlp_json_to_trace_summary(loaded), 'roundtrip': data == loaded,
+            'mcp_replay': ReplayEngine().replay_exact(mcp).matched,
+            'file_sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+
+
 def main(argv: list[str] | None = None) -> None:
     tmp_root = Path(tempfile.gettempdir())
     parser = argparse.ArgumentParser(prog='aeh')
@@ -397,6 +419,13 @@ def main(argv: list[str] | None = None) -> None:
     rd.add_argument('--seed', type=int, default=20261208)
 
     sub.add_parser('mcp-replay-demo', help='Replay offline JSON-RPC tools and inject MCP faults')
+    cg = sub.add_parser('conformal-demo', help='Compare marginal CRC and conditional LTT')
+    cg.add_argument('--trials', type=int, default=1000)
+    cg.add_argument('--alpha', type=float, default=.05)
+    cg.add_argument('--delta', type=float, default=.05)
+    cg.add_argument('--seed', type=int, default=42)
+    ot = sub.add_parser('otlp-export-demo', help='Validate a model and an MCP trace offline')
+    ot.add_argument('--output', type=Path, help='Keep the OTLP request at this path')
     dm = sub.add_parser('drift-monitor-demo', help='Benchmark bounded-score e-detectors')
     dm.add_argument('--method', choices=('sr', 'cusum'), default='sr')
     dm.add_argument('--trials', type=int, default=100)
@@ -417,6 +446,17 @@ def main(argv: list[str] | None = None) -> None:
     leak.add_argument('--suites', type=Path, nargs='+', required=True)
 
     args = parser.parse_args(argv)
+    if args.command == 'conformal-demo':
+        result = benchmark_conformal_abstention(
+            trials=args.trials, alpha=args.alpha, delta=args.delta, seed=args.seed,
+        )
+        print(json.dumps(result, indent=2, allow_nan=False))
+        return
+    if args.command == 'otlp-export-demo':
+        with tempfile.TemporaryDirectory() as temp:
+            summary = _otlp_demo(args.output or Path(temp) / 'traces.json')
+        print(json.dumps(summary, indent=2, allow_nan=False))
+        return
     if args.command == 'mcp-replay-demo':
         print(json.dumps(_mcp_demo(), indent=2))
         return

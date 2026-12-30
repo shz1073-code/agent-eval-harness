@@ -1,6 +1,10 @@
-# agent-eval-harness (v0.6.0)
+# agent-eval-harness (v0.7.0)
 
 > Can I trust this agent enough to release it? Zero-dependency Python stdlib library and CLI (`aeh`) for anytime-valid sequential release gates, noisy-judge calibration & exact power planning, deterministic multi-turn fault replay, SHA-256 evidence-verified release gates, CN/EN contamination linting, 4-layer badcase firewalls, and a crash-safe SQLite WAL `LeaseQueue` (Apache-2.0).
+
+## New in 0.7.0
+
+Use `ConformalAbstentionGate.calibrate` for marginal CRC under exchangeability or conditional LTT with iid labels and a fixed threshold grid. Check answer coverage alongside risk. Run `aeh conformal-demo` to see the shift boundary. Use `export_otlp_json` and `validate_otlp_payload` for local complete trace trees. Run `aeh otlp-export-demo --output traces.json`.
 
 ## New in 0.6.0
 

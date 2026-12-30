@@ -31,3 +31,5 @@ jobs:
           aeh replay-demo
           aeh mcp-replay-demo
           aeh drift-monitor-demo
+          aeh conformal-demo --trials 20
+          aeh otlp-export-demo

@@ -9,6 +9,30 @@
 
 `agent-eval-harness` (`aeh`) is a pure Python standard-library evaluation and reliable execution toolkit: anytime-valid sequential release gates, noisy-judge calibration & exact power planning, deterministic multi-turn fault replay, SHA-256 evidence-verified ledgers, contamination firewalls, and a crash-safe SQLite WAL `LeaseQueue`.
 
+## When should an agent abstain? · v0.7.0
+
+![CRC and LTT risk, answer coverage and recalibration](assets/v10_conformal_otel.png)
+
+At a 5% target, 1,000 simulated fits per size yielded the following population
+risks on a known four-bin distribution. CRC counts mistakes per incoming case.
+Fixed-sequence LTT measures mistakes per answer, averaged over active fits.
+
+| Calibration n | CRC risk | CRC coverage | LTT risk | LTT coverage |
+|---:|---:|---:|---:|---:|
+| 50 | 2.344% | 79.46% | undefined | 0% |
+| 100 | 2.949% | 84.40% | 1.003% | 32.66% |
+| 250 | 3.121% | 85.58% | 1.628% | 73.13% |
+
+Across targets of 2%, 5% and 10%, the largest empirical familywise error
+rate was 1.2% at δ = 5%. At n = 100, combined score and label shift raised
+CRC risk to **14.675%**. E-SR alarmed at step 11 on one independent labeled
+stream. Fresh calibration reduced risk to **2.902%**, with just **16.52%**
+coverage. LTT abstained on every case after recalibration.
+
+The offline OTLP/JSON demo replayed an MCP error and a model turn. Two exports
+were byte-identical. The six spans contained one failed step and one failed root,
+37 tokens and 12.470678 ms total root duration. [Try both demos](#selective-execution-and-otlp-export).
+
 ## Drift monitoring and MCP replay · v0.6.0
 
 ![Simulated detection delays and paired tool fault outcomes](assets/v9_mcp_and_edetector.png)
@@ -42,6 +66,46 @@ consumer retries once and trusts well-formed content. The control failure rate w
 <p align="center">
   <img src="assets/v8_agent_fault_attribution.png" alt="Deterministic ReplayEngine 9-Scenario Fault Attribution: Naive vs Evidence-Aware Agent" width="100%">
 </p>
+
+## Selective execution and OTLP export
+
+Run `aeh conformal-demo --alpha 0.05 --trials 1000` for a synthetic experiment
+with known population risks. Choose a guarantee before looking at calibration labels.
+
+| Mode | What the target controls | Required assumptions |
+|---|---|---|
+| [CRC](https://arxiv.org/abs/2208.02814) | Expected loss per incoming case, counting abstention as zero | Exchangeable pairs, bounded monotone loss |
+| [LTT](https://arxiv.org/abs/2110.01052) | Conditional loss among answers with confidence at least 1 − δ | Independent identically distributed pairs, fixed candidate grid and test |
+
+~~~python
+from agent_eval_harness import ConformalAbstentionGate, ConformalCalibrationConfig
+
+# Synthetic example. Replace with independent labeled (confidence, loss) pairs.
+pairs = [(0.9, 0)] * 100 + [(0.4, 1)] * 20
+cfg = ConformalCalibrationConfig(alpha=.05, mode="ltt", thresholds=(.4, .9))
+gate = ConformalAbstentionGate.calibrate(pairs, cfg)
+assert gate.decide(.9).action == "ANSWER"
+assert gate.decide(.4).action == "ABSTAIN"
+~~~
+
+Higher scores pass the inclusive threshold. LTT tests from high to low and
+stops on the first failure. Use `correction="bonferroni"` to test every
+candidate. The binomial test requires losses in {0, B}. For general [0, B]
+losses preselect `test="hoeffding_bentkus"` and set `loss_bound=B`.
+No certified threshold means abstain on every case. Conditional risk is then
+undefined. Neither guarantee survives arbitrary shift. Monitor representative
+labels including abstentions and refit on fresh data after a drift alarm.
+The serialized gate includes checksums for reproducibility, without raw examples.
+
+Run `aeh otlp-export-demo --output traces.json` or call
+`export_otlp_json([trace], path)` to write a local
+[OTLP/JSON request](https://opentelemetry.io/docs/specs/otlp/).
+Inputs and outputs are omitted. Set `metadata["start_time_unix_nano"]` for
+wall-clock time. Otherwise the exporter marks a synthetic origin and accumulates
+step durations. By default event tokens count as output tokens. Set event
+`metadata["output_tokens"]` when total usage includes input tokens.
+The validator expects complete trace trees. The summary uses root duration
+and reports both failed spans and failed steps.
 
 ## Offline MCP replay and online quality monitoring
 

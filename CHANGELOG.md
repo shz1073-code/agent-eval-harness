@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 (2026-12-30)
+
+- Added marginal conformal risk control and conditional Learn-Then-Test abstention with fixed-sequence or Bonferroni correction.
+- Added deterministic OTLP/JSON export, structural checks and trace summaries for replay and MCP.
+- Added `aeh conformal-demo` and `aeh otlp-export-demo` with no new runtime dependencies.
+
 ## 0.6.0 (2026-12-30)
 
 - Added offline MCP JSON/JSONL replay, tool input contract checks, and six seeded JSON-RPC or transport fault types.

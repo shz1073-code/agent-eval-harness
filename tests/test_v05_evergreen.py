@@ -431,7 +431,7 @@ def test_stdlib_only_exports_and_v05_cli_subcommands() -> None:
 
     import agent_eval_harness
 
-    assert agent_eval_harness.__version__ == '0.6.0'
+    assert agent_eval_harness.__version__ == '0.7.0'
     for sym in (
         'sequential', 'judge_calibration', 'replay', 'retrieval',
         'SequentialReleaseGate', 'plan_sample_size', 'ReplayEngine', 'ndcg_at_k',
