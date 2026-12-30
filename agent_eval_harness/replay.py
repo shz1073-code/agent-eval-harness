@@ -17,7 +17,7 @@ from pathlib import Path
 import random
 import tempfile
 import time
-from typing import Any, Callable
+from typing import Any, Callable, ClassVar
 
 VALID_EVENT_TYPES: frozenset[str] = frozenset({
     'model_call',
@@ -250,6 +250,7 @@ class TraceRecorder:
 class FaultSpec:
     """Declarative specification for a single tool-contract fault injection rule."""
 
+    supported_types: ClassVar[frozenset[str]] = VALID_FAULT_TYPES
     fault_type: str
     target_tool: str | None = None
     target_step: int | None = None  # 0-based tool call index (None matches any step)
@@ -258,7 +259,7 @@ class FaultSpec:
     params: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if self.fault_type not in VALID_FAULT_TYPES:
+        if self.fault_type not in self.supported_types:
             raise ValueError(f'unsupported_fault_type:{self.fault_type}')
         if not (0.0 <= self.probability <= 1.0):
             raise ValueError(f'invalid_fault_probability:{self.probability}')
@@ -266,6 +267,18 @@ class FaultSpec:
             raise ValueError(f'invalid_target_step:{self.target_step}')
         if self.max_triggers is not None and self.max_triggers < 1:
             raise ValueError(f'invalid_max_triggers:{self.max_triggers}')
+
+    def inject(
+        self, tool_name: str, tool_args: dict[str, Any],
+        base_response_fn: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Protocol-specific rules may override payload generation without changing scheduling."""
+        needs_base = self.fault_type in (
+            'schema_missing_field', 'contradictory_json', 'prompt_injection',
+            'duplicate_call', 'stale_evidence',
+        )
+        base = base_response_fn() if needs_base else None
+        return _apply_fault_payload(self, tool_name, tool_args, base)
 
 
 def _apply_fault_payload(
@@ -437,12 +450,7 @@ class _FaultInjectorState:
         if chosen is None:
             return base_response_fn(), None
         _, spec = chosen
-        needs_base = spec.fault_type in (
-            'schema_missing_field', 'contradictory_json', 'prompt_injection',
-            'duplicate_call', 'stale_evidence',
-        )
-        base = base_response_fn() if needs_base else None
-        faulted = _apply_fault_payload(spec, tool_name, tool_args, base)
+        faulted = spec.inject(tool_name, tool_args, base_response_fn)
         self.history.append({
             'fault_type': spec.fault_type,
             'tool': tool_name,

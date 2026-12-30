@@ -9,9 +9,113 @@
 
 `agent-eval-harness` (`aeh`) is a pure Python standard-library evaluation and reliable execution toolkit: anytime-valid sequential release gates, noisy-judge calibration & exact power planning, deterministic multi-turn fault replay, SHA-256 evidence-verified ledgers, contamination firewalls, and a crash-safe SQLite WAL `LeaseQueue`.
 
+## Drift monitoring and MCP replay · v0.6.0
+
+![Simulated detection delays and paired tool fault outcomes](assets/v9_mcp_and_edetector.png)
+
+At threshold 100, empirical mean run length under the null was **125.64 steps for
+E-SR** and **1,439.19 for E-CUSUM**. False alarms within 50 steps occurred in 20.9%
+and 2.5% of trials respectively. The lower bound of 100 applies to the mean run length.
+
+| Score drop | SR abrupt | SR gradual | CUSUM abrupt | CUSUM gradual |
+|---|---:|---:|---:|---:|
+| 2 pp | 79.74 | 90.41 | 730.20 | 749.85 |
+| 5 pp | 53.67 | 71.48 | 289.93 | 348.28 |
+| 10 pp | 32.52 | 58.26 | 112.71 | 162.83 |
+| 15 pp | 22.10 | 50.82 | 58.34 | 111.44 |
+| 20 pp | 16.13 | 44.22 | 36.68 | 90.63 |
+
+Mean detection delay in observations, conditional on no alarm during the 25-step
+pre-change period. Each condition used 2,000 Bernoulli trials with baseline 0.80,
+zero tolerance, seed 42, and a 100-step linear ramp for gradual changes. Small
+changes were slow to detect, particularly with CUSUM.
+
+| MCP fault in four synthetic traces per class | Failure rate increase | Recovery | Incorrect success |
+|---|---:|---:|---:|
+| JSON-RPC error or timeout | 0 pp | 100% | 0% |
+| Tool isError or schema violation | 100 pp | 0% | 0% |
+| Injected text or stale resource | 100 pp | 0% | 100% |
+
+Each pair of fault classes had identical rates in separate campaigns. The demo
+consumer retries once and trusts well-formed content. The control failure rate was zero.
+
 <p align="center">
   <img src="assets/v8_agent_fault_attribution.png" alt="Deterministic ReplayEngine 9-Scenario Fault Attribution: Naive vs Evidence-Aware Agent" width="100%">
 </p>
+
+## Offline MCP replay and online quality monitoring
+
+Run `aeh mcp-replay-demo` for six matched fault campaigns. Run
+`aeh drift-monitor-demo --method sr --trials 2000 --horizon 25000 --seed 42`
+and repeat with `--method cusum` to compare the detectors.
+
+### Replay a transcript
+
+~~~python
+from agent_eval_harness import (
+    MCPFaultAdapter, MCPToolContractValidator, ReplayEngine,
+    mcp_transcript_to_trace, parse_mcp_transcript, trace_to_mcp_transcript,
+)
+
+messages = parse_mcp_transcript("session.jsonl")
+tools = next(m.result for m in messages if m.method == "tools/list" and m.result)
+validator = MCPToolContractValidator(tools)
+for m in messages:
+    if m.raw.get("method") == "tools/call" and not validator.validate_call(m):
+        raise ValueError("tool arguments rejected")
+trace = mcp_transcript_to_trace(messages, trace_id="session", task_id="lookup")
+assert ReplayEngine().replay_exact(trace).matched
+assert trace_to_mcp_transcript(trace) == [m.raw for m in messages]
+report = MCPFaultAdapter.run_fault_campaign([trace], "timeout")
+~~~
+
+Use one request-ID namespace per file, a JSON array or one envelope per JSONL line.
+The adapter retains the full envelopes, including interleaved replies and notifications.
+It treats a protocol error or tool execution error as a failed transcript. Exact replay
+checks integrity independently of success. Redact sensitive values before ingestion.
+
+The [MCP tools](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)
+validator accepts a tools list, its result envelope, or a name-to-schema mapping.
+It supports type unions, null, enum, object properties, required fields, additional
+properties, array items, inclusive numeric bounds, oneOf and anyOf. Unsupported
+assertions raise an error. Supply the relevant schema snapshot for each call.
+
+The demo consumer retries timeouts and server errors once. It accepts well-formed content,
+so stale resources and injected text can produce incorrect success. An independent verifier
+compares complete replies against the recorded originals. For a custom policy, pass
+`MCPFaultSpec` rules in a `FaultSchedule` to `ReplayEngine.run_fault_campaign`. Send the
+full request as tool inputs and return the response envelope from the dispatcher.
+For causal attribution to one fault class, run one intervention per paired campaign.
+
+### Monitor one deployed score stream
+
+~~~python
+from pathlib import Path
+from agent_eval_harness import DriftMonitor, DriftMonitorConfig
+
+cfg = DriftMonitorConfig(baseline_mean=.8, delta_tol=.01, method="sr", alpha_arl=.01)
+monitor = DriftMonitor(cfg, Path("quality.db"))
+decision = monitor.observe("event-1", score=.7)
+~~~
+
+Use globally unique event IDs within each monitor, including across resets. Duplicate
+IDs with identical scores are idempotent. An alarm latches until mitigation and
+`monitor.reset_after_alarm(new_baseline_mean=.82)`. Prior epochs remain in
+`monitor.archived_alarms()`. Reopen other writers with the updated configuration.
+
+Following [Shin, Ramdas and Rinaldo](https://arxiv.org/abs/2203.03532), the null requires
+the conditional expected score given the past to stay at or above the configured floor.
+Each fixed bet then has conditional expectation at most one. Subtracting elapsed time
+from the SR mixture gives a supermartingale, and the CUSUM mixture is bounded above by
+the corresponding SR mixture. Bounded stopping at the alarm time or step n gives
+`threshold * P(alarm by n) <= E[min(alarm time, n)]`. Taking the limit gives a mean
+run length of at least `1 / alpha_arl` under the null for either detector individually.
+An alarm can still occur eventually. Choosing the first of multiple monitors to fire
+requires separate calibration.
+
+The seeded Bernoulli benchmark measures delay conditional on reaching the change without
+an alarm. It counts the first affected step as one, tracks pre-change alarms separately,
+and reports restricted means if a run reaches the horizon without an alarm.
 
 ## Verified Cross-Repo Benchmark (`v0.5.0`: `ReplayEngine` x `Interventional-X`)
 
@@ -24,7 +128,7 @@ Wiring `agent_eval_harness.replay.ReplayEngine` across **24 multi-modality tasks
 
 *Transient `timeout`, `http_500`, `http_429`, `contradictory_json`, `prompt_injection`, and `duplicate_call` all reach **100% recovery** (`0%` false completion); silent HTTP-200 corruptions (`schema_missing_field`, `stale_evidence`) and permanent outages fail closed (`0%` false completion).*
 
-## Why This Exists (`v0.5.0`)
+## Additional release controls
 
 Most eval frameworks ship dozens of dependencies while leaving five silent failure modes unguarded:
 

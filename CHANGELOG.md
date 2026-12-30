@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0 (2026-12-30)
+
+- Added offline MCP JSON/JSONL replay, tool input contract checks, and six seeded JSON-RPC or transport fault types.
+- Added bounded-score SR and CUSUM drift monitors with WAL persistence, deduplication, epoch reset, and a Monte Carlo benchmark.
+- Added CLI demos and tests for malformed envelopes, concurrent database initialization and optional in-memory monitoring.
+
 ## v0.5.0 (2026-12-29)
 - **Anytime-Valid Sequential Release Gate (`agent_eval_harness/sequential.py`)**: Waudby-Smith & Ramdas betting e-processes with SQLite WAL persistence, fingerprint verification, idempotent `event_id` deduplication, finite-population without-replacement (WoR) support, and cluster-level mean aggregation (`aeh sequential-demo`).
 - **Judge Calibration & Exact Binomial Power Planner (`agent_eval_harness/judge_calibration.py`)**: Rogan-Gladen correction, exact log-space Clopper-Pearson intervals with optional Bonferroni calibration-uncertainty propagation, exact one-sided sample-size/MDE planning under noisy judges (`365` perfect vs. `710` at `TPR=TNR=0.90`), and `judge_calibration_audit` (`aeh power-plan`).

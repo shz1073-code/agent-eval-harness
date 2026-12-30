@@ -9,6 +9,11 @@ import random
 import tempfile
 from typing import Any
 
+from agent_eval_harness.drift_monitor import DriftMonitorConfig, benchmark_arl_and_detection_delay
+from agent_eval_harness.mcp_replay import (
+    MCPFaultAdapter, MCPFaultSpec, MCPToolContractValidator,
+    mcp_transcript_to_trace, trace_to_mcp_transcript,
+)
 from agent_eval_harness.flywheel import BadcaseFlywheel, FlywheelConfig
 from agent_eval_harness.gate import GatePolicy, GateRule, ReleaseGate
 from agent_eval_harness.judge_calibration import (
@@ -318,6 +323,38 @@ def _run_replay_demo(num_traces: int = 4, seed: int = 20261208) -> dict[str, Any
     }
 
 
+def _mcp_demo() -> dict[str, Any]:
+    schema = {'type': 'object', 'required': ['key'], 'properties': {'key': {'type': 'string'}},
+              'additionalProperties': False}
+    tools = [{'name': 'lookup', 'inputSchema': schema}]
+    validator = MCPToolContractValidator(tools)
+    traces = []
+    for i in range(4):
+        records = [
+            {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
+            {'jsonrpc': '2.0', 'id': 1, 'result': {'tools': tools}},
+            {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+             'params': {'name': 'lookup', 'arguments': {'key': str(i)}}},
+            {'jsonrpc': '2.0', 'id': 2,
+             'result': {'content': [{'type': 'text', 'text': f'record {i}'}]}},
+        ]
+        if not validator.validate_call(records[2]):
+            raise ValueError('demo tool contract failed')
+        trace = mcp_transcript_to_trace(records, trace_id=f'trace-{i}', task_id=f'item-{i}')
+        if trace_to_mcp_transcript(trace) != records:
+            raise ValueError('MCP roundtrip failed')
+        traces.append(trace)
+    campaigns = {}
+    for kind in sorted(MCPFaultSpec.supported_types):
+        report = MCPFaultAdapter.run_fault_campaign(traces, kind)
+        campaigns[kind] = report.per_fault_type[kind]
+    return {
+        'matched': all(ReplayEngine().replay_exact(t).matched for t in traces),
+        'roundtrip': True, 'n_traces': len(traces), 'campaigns': campaigns,
+        'policy': 'Synthetic consumer retries transient errors once and trusts valid content',
+    }
+
+
 def main(argv: list[str] | None = None) -> None:
     tmp_root = Path(tempfile.gettempdir())
     parser = argparse.ArgumentParser(prog='aeh')
@@ -359,6 +396,16 @@ def main(argv: list[str] | None = None) -> None:
     rd.add_argument('--traces', type=int, default=4)
     rd.add_argument('--seed', type=int, default=20261208)
 
+    sub.add_parser('mcp-replay-demo', help='Replay offline JSON-RPC tools and inject MCP faults')
+    dm = sub.add_parser('drift-monitor-demo', help='Benchmark bounded-score e-detectors')
+    dm.add_argument('--method', choices=('sr', 'cusum'), default='sr')
+    dm.add_argument('--trials', type=int, default=100)
+    dm.add_argument('--horizon', type=int, default=2000)
+    dm.add_argument('--seed', type=int, default=42)
+    dm.add_argument('--baseline-mean', type=float, default=.8)
+    dm.add_argument('--alpha-arl', type=float, default=.01)
+    dm.add_argument('--delta-tol', type=float, default=0.)
+
     cmp_cmd = sub.add_parser('compare', help='Compare two immutable evaluation runs')
     cmp_cmd.add_argument('run_a', type=Path)
     cmp_cmd.add_argument('run_b', type=Path)
@@ -370,6 +417,16 @@ def main(argv: list[str] | None = None) -> None:
     leak.add_argument('--suites', type=Path, nargs='+', required=True)
 
     args = parser.parse_args(argv)
+    if args.command == 'mcp-replay-demo':
+        print(json.dumps(_mcp_demo(), indent=2))
+        return
+    if args.command == 'drift-monitor-demo':
+        cfg = DriftMonitorConfig(args.baseline_mean, args.delta_tol, args.alpha_arl, args.method)
+        out = benchmark_arl_and_detection_delay(
+            cfg, trials=args.trials, horizon=args.horizon, seed=args.seed,
+        )
+        print(json.dumps(out, indent=2, allow_nan=False))
+        return
     if args.command == 'gate-demo':
         print(json.dumps(_run_gate_demo(args.output), indent=2))
         return

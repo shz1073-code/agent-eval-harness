@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-eval-harness"
-version = "0.5.0"
+version = "0.6.0"
 description = "Zero-dependency Python stdlib AI eval & execution infra: anytime-valid sequential release gates, judge calibration & power planning, multi-turn fault replay, verified ledgers, and SQLite WAL lease queue"
 readme = "README.md"
 license = { text = "Apache-2.0" }

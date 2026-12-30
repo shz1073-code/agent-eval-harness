@@ -2,6 +2,21 @@
 from __future__ import annotations
 
 from agent_eval_harness import judge_calibration, replay, retrieval, sequential
+from agent_eval_harness.drift_monitor import (
+    DriftDecision,
+    DriftMonitor,
+    DriftMonitorConfig,
+    benchmark_arl_and_detection_delay,
+)
+from agent_eval_harness.mcp_replay import (
+    MCPMessage,
+    MCPToolContractValidator,
+    MCPFaultAdapter,
+    MCPFaultSpec,
+    parse_mcp_transcript,
+    mcp_transcript_to_trace,
+    trace_to_mcp_transcript,
+)
 from agent_eval_harness.flywheel import BadcaseFlywheel, FlywheelConfig, FlywheelRecord
 from agent_eval_harness.gate import GateDecision, GatePolicy, GateRule, ReleaseGate
 from agent_eval_harness.judge_calibration import (
@@ -66,10 +81,23 @@ from agent_eval_harness.statistics import (
     percentile,
 )
 
-__version__ = '0.5.0'
+__version__ = '0.6.0'
 
 __all__ = [
     '__version__',
+    'mcp_replay',
+    'MCPMessage',
+    'MCPToolContractValidator',
+    'MCPFaultAdapter',
+    'MCPFaultSpec',
+    'parse_mcp_transcript',
+    'mcp_transcript_to_trace',
+    'trace_to_mcp_transcript',
+    'drift_monitor',
+    'DriftDecision',
+    'DriftMonitor',
+    'DriftMonitorConfig',
+    'benchmark_arl_and_detection_delay',
     'judge_calibration',
     'replay',
     'retrieval',

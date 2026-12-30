@@ -29,3 +29,5 @@ jobs:
           aeh sequential-demo
           aeh power-plan --p0 0.80 --p1 0.85 --tpr 0.90 --tnr 0.90
           aeh replay-demo
+          aeh mcp-replay-demo
+          aeh drift-monitor-demo
